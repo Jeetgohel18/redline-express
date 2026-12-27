@@ -29,11 +29,23 @@ When the game is opened as a claude.ai artifact it uses that page's room feature
 | `js/track.js` | Turns map points into a smooth, banked road |
 | `js/world.js` | Terrain, road, bridges, tunnels, scenery, sky, weather |
 | `js/textures.js` | Painted surfaces |
+| `js/gfx.js` | Rendering pipeline: baked HDR sky, soft shadows, ambient occlusion, light shafts, mirrors, motion blur, colour grading |
 | `js/bus.js` | Bus and traffic models |
 | `js/race.js` | Driving physics, rivals, contact, laps |
 | `js/effects.js`, `js/audio.js` | Smoke, sparks, skid marks; engine, horn, music |
 | `js/net.js`, `server.js` | Online rooms, state sharing, relay server |
 | `js/main.js` | Menu, HUD, camera, input, main loop |
+
+## Graphics levels
+
+| | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- |
+| HDR sky and image-based lighting | yes | yes | yes | yes |
+| Normal, roughness and occlusion maps, translucent foliage and snow | | yes | yes | yes |
+| Shadows, bloom, colour grading | | yes | yes | yes |
+| Shadows that soften with distance, ambient occlusion, light shafts, motion blur, mirrored wet road and sea | | | yes | yes, finer |
+
+Phones start on Medium, computers on High. If a race runs slowly the game lowers its resolution, then switches off the most expensive effects. Per-map colour grades and light-shaft strength are `grade` and `vol` in `js/data.js`.
 
 Handy while testing: `?map=city&bus=coach&gfx=0` picks the map, bus and graphics level; `?auto=1` lets the computer drive your bus.
 

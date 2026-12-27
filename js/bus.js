@@ -23,10 +23,11 @@ const matCache = {};
 const M = (k, f) => matCache[k] ||= f();
 export const tail = new THREE.MeshStandardMaterial({ color: 0x7a0806, emissive: 0xff1408, emissiveIntensity: .9, roughness: .3 });
 
-function panel(w, h, px, draw, rough = .28) {
+function panel(w, h, px, draw, rough = .28, relief) {
   const W = Math.round(w * px), H = Math.round(h * px), mk = (layer, bg) => { const [c, g] = T.canvas(W, H); g.fillStyle = bg; g.fillRect(0, 0, W, H); g.scale(px, px); draw(g, layer, w, h); return c; };
   const orm = T.tex(mk('rough', `rgb(0,${rough * 255 | 0},40)`), { repeat: false, srgb: false });
-  return new THREE.MeshStandardMaterial({ map: T.tex(mk('color', '#000'), { repeat: false }), roughnessMap: orm, metalnessMap: orm, emissiveMap: T.tex(mk('glow', '#000'), { repeat: false }), emissive: 0xffffff, emissiveIntensity: 1, metalness: 1, roughness: 1 });
+  let normal = null; if (relief && px > 80) { const k = px / 2, a = Math.round(w * k), b = Math.round(h * k), [c, g] = T.canvas(a, b); g.fillStyle = '#c0c0c0'; g.fillRect(0, 0, a, b); g.scale(k, k); relief(g, w, h); const d = g.getImageData(0, 0, a, b).data, f = new Float32Array(a * b); for (let i = 0; i < f.length; i++) f[i] = d[i * 4] / 255; normal = T.normalFrom(f, a, 1.5, b); normal.wrapS = normal.wrapT = THREE.ClampToEdgeWrapping; }
+  return new THREE.MeshPhysicalMaterial({ normalMap: normal, clearcoat: .85, clearcoatRoughness: .1, map: T.tex(mk('color', '#000'), { repeat: false }), roughnessMap: orm, metalnessMap: orm, emissiveMap: T.tex(mk('glow', '#000'), { repeat: false }), emissive: 0xffffff, emissiveIntensity: 1, metalness: 1, roughness: 1 });
 }
 const rr = (g, x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
 
@@ -76,11 +77,13 @@ export function buildBus(spec, color, { night = false } = {}) {
       const nz = axles[0] + (axles.length > 2 ? 2.6 : 1.55); c.fillStyle = '#fff'; c.beginPath(); c.arc(X(nz), Y(.86), .36, 0, 7); if (id !== 'school') { c.fill(); c.fillStyle = '#16181c'; c.font = `800 ${number.length > 2 ? .36 : .5}px ${FONT}`; c.fillText(number, X(nz), Y(.84)); }
     }
   };
+  // pressed panels, sunk windows, seams and rivets
+  const relief = (flip) => (c, w, h) => { const X = (z) => (flip ? hl - z : z + hl), Y = (y) => h - y; for (const [y0, y1] of decks) { const a = Math.min(X(-hl + .55), X(cabin)); c.fillStyle = '#e8e8e8'; rr(c, a - .05, Y(y1) - .05, cabin + hl - .45, y1 - y0 + .1, .14); c.fillStyle = '#707070'; rr(c, a, Y(y1), cabin + hl - .55, y1 - y0, .12); } c.fillStyle = '#505050'; for (let z = -hl + 1.4; z < hl - 1; z += 1.45) c.fillRect(X(z) - .012, Y(decks[0][0] - .05), .024, decks[0][0] - .4); c.fillRect(0, Y(.98), w, .02); c.fillStyle = '#ffffff'; for (let x = .2; x < w; x += .16) { c.fillRect(x, Y(1.0) - .035, .022, .022); c.fillRect(x, Y(H - .3), .022, .022); } };
   const sg = new THREE.ShapeGeometry(insetShape(F, B, axles, hl, low, H, R), 10);
   for (const [sx, doors] of [[1, false], [-1, true]]) { // vehicle faces +z, so its right-hand side is -x
     const ge = sg.clone(), p = ge.attributes.position, u = ge.attributes.uv; for (let i = 0; i < p.count; i++) { const z = p.getX(i), y = p.getY(i); u.setXY(i, sx > 0 ? (hl - z) / L : (z + hl) / L, y / H); p.setXYZ(i, sx * (W / 2 + .006), y, z); }
     if (sx > 0) { const ix = ge.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i]; ix[i] = ix[i + 1]; ix[i + 1] = t; } } ge.computeVertexNormals();
-    const flipSide = (c, l, w, h) => side(sx > 0)(c, l, w, h); const m = panel(L, H, quality.px, flipSide); void doors; const me = new THREE.Mesh(ge, m); m.side = THREE.DoubleSide; me.receiveShadow = true; body.add(me);
+    const flipSide = (c, l, w, h) => side(sx > 0)(c, l, w, h); const m = panel(L, H, quality.px, flipSide, .28, relief(sx > 0)); void doors; const me = new THREE.Mesh(ge, m); m.side = THREE.DoubleSide; me.receiveShadow = true; body.add(me);
   }
   // nose and tail panels follow the profile
   const strip = (pts, sign) => { const pos = [], uv = [], idx = [], x = W / 2 - b * .75; pts.forEach(([d, y], i) => { const [d0, y0] = pts[Math.max(0, i - 1)], [d1, y1] = pts[Math.min(pts.length - 1, i + 1)], l = Math.hypot(d1 - d0, y1 - y0) || 1, nz = Math.abs(y1 - y0) / l, ny = (d1 - d0) / l * (y1 > y0 ? 1 : -1); for (const k of [-1, 1]) { pos.push(k * sign * x, y + ny * .012, sign * (hl - d + nz * .012)); uv.push((k + 1) / 2, y / H); } if (i) { const a = i * 2 - 2; sign > 0 ? idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2) : idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); } }); const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); ge.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); ge.setIndex(idx); ge.computeVertexNormals(); return ge; };
@@ -111,6 +114,7 @@ export function buildBus(spec, color, { night = false } = {}) {
 
   // nitro flames, hidden until used
   const flames = ex2.map((x) => { const f = new THREE.Mesh(M('flameG', () => new THREE.ConeGeometry(.2, 2.6, 12, 1, true).rotateX(-Math.PI / 2).translate(0, 0, -1.3)), M('flame', () => new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, vertexShader: 'varying float v;void main(){v=-position.z/2.6;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'varying float v;void main(){vec3 c=mix(vec3(1.6,2.2,4.),vec3(.25,.6,3.),v);gl_FragColor=vec4(c,(1.-v)*(1.-v));}' }))); f.position.set(x, ey, ez - .15); f.visible = false; body.add(f); return f; });
+  if (night) { const beam = new THREE.Mesh(M('beamG', () => new THREE.CylinderGeometry(.18, 2.6, 15, 18, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 7.5)), M('beam', () => new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, vertexShader: 'varying vec3 n,v;varying float h;void main(){h=position.z/15.;vec4 p=modelViewMatrix*vec4(position,1.);v=-p.xyz;n=normalMatrix*normal;gl_Position=projectionMatrix*p;}', fragmentShader: 'varying vec3 n,v;varying float h;void main(){float f=pow(abs(dot(normalize(n),normalize(v))),2.);gl_FragColor=vec4(vec3(1.,.93,.78)*f*(1.-h)*(1.-h)*.16*smoothstep(1.,8.,length(v)),1.);}' }))); for (const x of [-1, 1]) { const q = beam.clone(); q.position.set(x * (wx - .36), id === 'school' ? .98 : .8, hl); q.rotation.x = .045; q.layers.set(1); body.add(q); } }
   if (night) for (const x of [-1, 1]) { const f = new THREE.Sprite(M('flare', () => new THREE.SpriteMaterial({ map: T.softDot(), color: 0xfff0d0, blending: THREE.AdditiveBlending, transparent: true, opacity: .55, depthWrite: false }))); f.scale.setScalar(1.5); f.position.set(x * (wx - .36), id === 'school' ? .98 : .84, hl + .2); body.add(f); }
 
   // wheels
@@ -118,7 +122,7 @@ export function buildBus(spec, color, { night = false } = {}) {
   axles.forEach((z, i) => { for (const x of [-1, 1]) { const st = new THREE.Group(), w = new THREE.Mesh(wg, wm); w.scale.set(x, 1, 1); w.castShadow = true; st.position.set(x * (W / 2 - .2), .5, z); st.add(w); g.add(st); wheels.push({ st, w, front: i === axles.length - 1 }); } });
   // cheap contact shadow
   const cs = new THREE.Mesh(M('csG', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), M('cs', () => { const [c, x] = T.canvas(64, 128); x.filter = 'blur(7px)'; x.fillStyle = '#000'; x.fillRect(12, 12, 40, 104); return new THREE.MeshBasicMaterial({ map: T.tex(c, { repeat: false }), transparent: true, opacity: .62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }); })); cs.scale.set(W * 1.55, 1, L * 1.16); cs.position.y = .05; g.add(cs);
-  return { group: g, body, wheels, flames, tails, spec, setColor() {}, dispose() { g.traverse((o) => { if (o.material?.map && o.material.roughnessMap) { o.material.map.dispose(); o.material.roughnessMap.dispose(); o.material.emissiveMap.dispose(); o.material.dispose(); o.geometry.dispose(); } }); ex.dispose(); paintMat.dispose(); } };
+  return { group: g, body, wheels, flames, tails, spec, setColor() {}, dispose() { g.traverse((o) => { if (o.material?.map && o.material.roughnessMap) { o.material.map.dispose(); o.material.roughnessMap.dispose(); o.material.emissiveMap.dispose(); o.material.normalMap?.dispose(); o.material.dispose(); o.geometry.dispose(); } }); ex.dispose(); paintMat.dispose(); } };
 }
 export const quality = { px: 128 };
 const shadowed = (m) => { m.receiveShadow = true; return m; };

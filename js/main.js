@@ -1,9 +1,5 @@
 import * as THREE from 'three';
-import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from '../vendor/jsm/postprocessing/ShaderPass.js';
+import { Pipeline, Mirror, bakeSky } from './gfx.js';
 import { MAPS, BUSES, PAINTS, RIVALS, MODES, LEVELS, UPGRADES, MAX_UPGRADE, PRIZES } from './data.js';
 import { Track } from './track.js';
 import { buildWorld } from './world.js';
@@ -30,18 +26,14 @@ let renderer; try { renderer = new THREE.WebGLRenderer({ canvas: $('view'), anti
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, 1, .3, 5200), sound = new Sound(); sound.vol = { sfx: save.sfx, music: save.music }; scene.add(camera);
 const head = new THREE.SpotLight(0xfff0d0, 0, 95, .5, .7, 1.1); scene.add(head, head.target);
-let composer, bloom, fx, scale = 1; const pmrem = new THREE.PMREMGenerator(renderer);
-function buildComposer() {
-  composer?.dispose(); composer = null; if (!save.gfx) return; const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: save.gfx > 1 ? 4 : 2 }); composer = new EffectComposer(renderer, rt);
-  composer.addPass(new RenderPass(scene, camera)); bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), .3, .5, 1); composer.addPass(bloom); composer.addPass(new OutputPass());
-  fx = new ShaderPass({ uniforms: { tDiffuse: { value: null }, k: { value: 0 }, ab: { value: 0 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}', fragmentShader: `varying vec2 u;uniform sampler2D tDiffuse;uniform float k,ab;void main(){vec2 d=u-vec2(.5,.52);float r=dot(d,d);vec3 c=texture2D(tDiffuse,u).rgb;
-    if(k>.001){float w=1.;for(int i=1;i<8;i++){float s=float(i)/7.;c+=texture2D(tDiffuse,u-d*s*k*smoothstep(.02,.4,r)).rgb;w+=1.;}c/=w;}
-    if(ab>.0001){c.r=mix(c.r,texture2D(tDiffuse,u-d*ab*r*4.).r,.6);c.b=mix(c.b,texture2D(tDiffuse,u+d*ab*r*4.).b,.6);}
-    c=mix(vec3(dot(c,vec3(.3,.59,.11))),c,1.1);c*=1.-r*.62;gl_FragColor=vec4(c,1.);}` }); composer.addPass(fx);
+let pipe, mirror, skyRT, scale = 1; const pmrem = new THREE.PMREMGenerator(renderer); camera.layers.enable(1);
+function buildPipeline() {
+  pipe?.dispose(); mirror?.dispose(); pipe = mirror = null; renderer.shadowMap.type = save.gfx > 1 ? THREE.BasicShadowMap : THREE.PCFShadowMap; // "basic" is where gfx.js installs its soft filter
+  if (save.gfx) pipe = new Pipeline(renderer, scene, camera, save.gfx); if (save.gfx > 1) mirror = new Mirror();
 }
 function resize() {
-  const w = innerWidth || 1, h = innerHeight || 1, pr = Math.min(devicePixelRatio || 1, [1, 1.35, 1.75][save.gfx]) * scale; renderer.setPixelRatio(pr); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
-  if (composer) { composer.setPixelRatio(pr); composer.setSize(w, h); bloom.setSize(w * pr / 2, h * pr / 2); } layoutView();
+  const w = innerWidth || 1, h = innerHeight || 1, pr = Math.min(devicePixelRatio || 1, [1, 1.25, 1.5, 2][save.gfx]) * scale; renderer.setPixelRatio(pr); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  const W = renderer.domElement.width, Hh = renderer.domElement.height; pipe?.setSize(W, Hh); const ms = save.gfx > 2 ? .7 : .45; mirror?.setSize(W * ms, Hh * ms); layoutView();
 }
 function layoutView() { // keep the bus clear of the setup panel
   const w = innerWidth, h = innerHeight; if (document.body.dataset.screen !== 'menu') { camera.clearViewOffset(); return; } if (w <= 620) camera.setViewOffset(w, h, 0, h * .2, w, h); else camera.setViewOffset(w, h, (w > 820 ? 414 : 352) / 2, 0, w, h);
@@ -57,8 +49,8 @@ const loading = async (t, p) => { $('loadMsg').textContent = t; $('loadBar').sty
 async function loadWorld(force, id) {
   const m = id ? MAPS.find((x) => x.id === id) : pickMap(); if (!force && map === m) return; map = m; await loading('Laying the road to ' + m.name, 25); track = trackOf(m);
   if (world) { scene.remove(world.group); world.dispose(); effects.dispose(); } await loading('Building ' + m.name, 50);
-  renderer.shadowMap.enabled = save.gfx > 0; world = buildWorld(m, track, save.gfx); scene.add(world.group); scene.fog = world.fog; renderer.toneMappingExposure = m.exposure; await loading('Lighting the sky', 78);
-  envRT?.dispose(); envRT = pmrem.fromScene(world.envScene(), 0, .1, 200); scene.environment = envRT.texture; scene.environmentIntensity = m.env; if (bloom) { bloom.strength = m.bloom; bloom.threshold = m.night ? .95 : 2.6; } effects = new Effects(scene, m); head.intensity = m.night ? 260 : 0; drawMiniBase();
+  renderer.shadowMap.enabled = save.gfx > 0; skyRT?.dispose(); skyRT = bakeSky(renderer, m, +q.get('sky') || [1024, 2048, 3072, 4096][save.gfx]); await loading('Building ' + m.name, 60); const mir = m.night || m.water ? mirror : null; world = buildWorld(m, track, save.gfx, skyRT.texture, mir); world.mirror = mir; scene.add(world.group); scene.fog = world.fog; renderer.toneMappingExposure = m.exposure; await loading('Lighting the sky', 78);
+  envRT?.dispose(); envRT = pmrem.fromScene(world.envScene(), 0, .1, 200); scene.environment = envRT.texture; scene.environmentIntensity = m.env; pipe?.setMap(m, world); effects = new Effects(scene, m); head.intensity = m.night ? 260 : 0; drawMiniBase();
 }
 function showcase() {
   if (showBus) { scene.remove(showBus.model.group); showBus.model.dispose(); } const s = pickBus(); busQuality.px = save.gfx ? 140 : 80; showBus = new Bus(s, save.paint[s.id] ?? s.color, { name: 'You', night: map.night }); showBus.place(track, 6, 0); showBus.sync(track); scene.add(showBus.model.group);
@@ -210,7 +202,7 @@ function renderUI() {
   $('paints').replaceChildren(...[...new Set([s.color, ...PAINTS])].map((c) => { const b = document.createElement('button'); b.style.background = '#' + c.toString(16).padStart(6, '0'); b.setAttribute('aria-label', 'Paint ' + b.style.background); b.setAttribute('aria-pressed', c === (save.paint[s.id] ?? s.color)); b.onclick = () => { save.paint[s.id] = c; store(); showcase(); renderUI(); }; return b; }));
   $('ups').replaceChildren(...UPGRADES.map((up) => { const l = u[up.id] || 0, cost = up.price * (l + 1), b = document.createElement('button'); b.innerHTML = `<span>${up.name}</span><em>${[0, 1, 2].map((i) => `<s class="${i < l ? 'on' : ''}"></s>`).join('')}</em><span>${l >= MAX_UPGRADE ? 'Maxed' : num(cost) + ' fares'}</span>`; b.disabled = !own || l >= MAX_UPGRADE || save.fares < cost; b.onclick = () => { save.fares -= cost; (save.ups[s.id] ||= {})[up.id] = l + 1; store(); renderUI(); }; return b; }));
   opts('modes', MODES.map((m) => [m.id, m.name, m.blurb]), save.mode, (v) => (save.mode = v)); opts('laps', [1, 2, 3, 5].map((n) => [n, String(n)]), save.laps, (v) => (save.laps = v)); opts('levels', LEVELS.map((l) => [l.id, l.name]), save.level, (v) => (save.level = v)); opts('traffic', [[true, 'On'], [false, 'Off']], save.traffic, (v) => (save.traffic = v));
-  opts('gfx', [[0, 'Low'], [1, 'Medium'], [2, 'High']], save.gfx, (v) => { if (v === save.gfx) return; save.gfx = v; scale = 1; buildComposer(); resize(); toMenu(true); }); $('sfx').value = save.sfx; $('mus').value = save.music;
+  opts('gfx', [[0, 'Low'], [1, 'Medium'], [2, 'High'], [3, 'Ultra']], save.gfx, (v) => { if (v === save.gfx) return; save.gfx = v; scale = 1; buildPipeline(); resize(); toMenu(true); }); $('sfx').value = save.sfx; $('mus').value = save.music;
   if (net) { const pf = profile(), k = JSON.stringify([pf, save.map, save.laps, save.bots]); if (k !== net.sent) { net.sent = k; net.send(pf); net.setHost({ m: save.map, l: save.laps, b: save.bots }); } }
   opts('bots', [[true, 'On'], [false, 'Off']], save.bots, (v) => (save.bots = v));
   const g = $('go'); if (net && own) { const me = amHost(); g.textContent = me ? 'Start online race' : 'Waiting for the host'; g.disabled = !me; return; } g.textContent = own ? 'Start race' : save.fares >= s.price ? `Buy for ${num(s.price)} fares` : `Costs ${num(s.price)} fares`; g.disabled = !own && save.fares < s.price;
@@ -230,13 +222,15 @@ function frame(now) {
   if ((screen === 'race' || screen === 'result' || (screen === 'pause' && race?.online)) && race) {
     simulate(dt); for (const b of race.buses) if (!b.out || b.player) { b.sync(track); if (Math.hypot(b.x - player.x, b.z - player.z) < 130) effects.bus(b, dt); } follow(player, dt); if (!race) return; hud(clock); if (noteT > 0 && (noteT -= dt) <= 0) $('note').className = '';
     if (cam.end > 3.2 && screen === 'race') results(); sound.update(screen === 'race' ? player : null, screen === 'race', map.weather === 'rain'); const fx0 = Math.sin(player.yaw), fz0 = Math.cos(player.yaw); head.position.set(player.x + fx0 * 5, player.y + 2.2, player.z + fz0 * 5); head.target.position.set(player.x + fx0 * 40, player.y - 1 + player.t.slope * 40, player.z + fz0 * 40);
-    if (fx) { fx.uniforms.k.value = calm ? 0 : damp(fx.uniforms.k.value, (player.boosting ? .17 : 0) + Math.max(0, player.vf - 38) * .0021, 5, dt); fx.uniforms.ab.value = calm ? 0 : player.boosting ? .035 : player.hit * .03; }
-  } else if (screen === 'menu' && showBus) { const b = showBus, a = b.yaw + .62 + (calm ? 0 : Math.sin(clock * .16) * .5), r = (innerWidth <= 620 ? 21 : 16.5) + b.spec.H - 3; b.spin = 0; b.sync(track); camera.position.set(b.x + Math.sin(a) * r, b.y + 2.7, b.z + Math.cos(a) * r); camera.lookAt(b.x, b.y + b.spec.H * .52 + .6, b.z); if (camera.fov !== 46) { camera.fov = 46; camera.updateProjectionMatrix(); } camera.userData.i = b.t.i; head.position.set(b.x + Math.sin(b.yaw) * 5, b.y + 2, b.z + Math.cos(b.yaw) * 5); head.target.position.set(b.x + Math.sin(b.yaw) * 40, b.y - 1, b.z + Math.cos(b.yaw) * 40); if (fx) fx.uniforms.k.value = fx.uniforms.ab.value = 0; }
+    if (pipe) { pipe.shutter = calm ? 0 : player.boosting ? 1.1 : .7; pipe.mOut.uniforms.ab.value = calm ? 0 : player.boosting ? .05 : player.hit * .05; }
+  } else if (screen === 'menu' && showBus) { const b = showBus, a = b.yaw + .62 + (calm ? 0 : Math.sin(clock * .16) * .5), r = (innerWidth <= 620 ? 21 : 16.5) + b.spec.H - 3; b.spin = 0; b.sync(track); camera.position.set(b.x + Math.sin(a) * r, b.y + 2.7, b.z + Math.cos(a) * r); camera.lookAt(b.x, b.y + b.spec.H * .52 + .6, b.z); if (camera.fov !== 46) { camera.fov = 46; camera.updateProjectionMatrix(); } camera.userData.i = b.t.i; head.position.set(b.x + Math.sin(b.yaw) * 5, b.y + 2, b.z + Math.cos(b.yaw) * 5); head.target.position.set(b.x + Math.sin(b.yaw) * 40, b.y - 1, b.z + Math.cos(b.yaw) * 40); if (pipe) { pipe.shutter = 0; pipe.mOut.uniforms.ab.value = 0; } }
   draw(screen === 'pause' && !race?.online ? 0 : dt);
   // hold frame rate by trimming resolution, never the other way round mid-corner
-  if (screen === 'race' && real < .5) { if (real > .026) slow++; else fast++; if (slow + fast >= 90) { if (slow > 55 && scale > .5) { scale *= .85; resize(); } slow = fast = 0; } }
+  if (screen === 'race' && real < .5) { if (real > .026) slow++; else fast++; if (slow + fast >= 90) { if (slow > 55 && scale > .5) { scale *= .85; if (pipe && scale < .6) { pipe.lite = true; if (mirror) mirror.uniforms.mirrorOn.value = 0; } resize(); } slow = fast = 0; } }
 }
-function draw(dt) { effects.update(dt, renderer.domElement.height * .9); world.update(dt, camera, clock); composer ? composer.render(dt) : renderer.render(scene, camera); }
-window.__game = { get s() { return { net, live, race, player, screen, map, track, cam, camera, renderer, scene, world }; }, startRace, toMenu, simulate, follow, draw, hud, save, setView: (v) => (view = v), sync() { for (const b of race.buses) b.sync(track); }, fxBus(dt) { for (const b of race.buses) effects.bus(b, dt); } };
+function draw(dt) { effects.update(dt, renderer.domElement.height * .9); world.update(dt, camera, clock); const list = race ? race.buses : showBus ? [showBus] : [];
+  if (world.mirror && !pipe.lite) { camera.updateMatrixWorld(); if (map.night) { const p = list.find((b) => b.player) || list[0], t = p.t; B.set(-t.tx * t.slope, 1, -t.tz * t.slope); B.x += -t.tz * t.bank; B.z += t.tx * t.bank; world.mirror.render(renderer, scene, camera, A.set(p.x, t.y + .01, p.z), B.normalize()); } else world.mirror.render(renderer, scene, camera, A.set(0, -.6, 0), B.set(0, 1, 0)); }
+  pipe ? pipe.render(dt, clock, list) : renderer.render(scene, camera); }
+window.__game = { get s() { return { pipe, net, live, race, player, screen, map, track, cam, camera, renderer, scene, world }; }, startRace, toMenu, simulate, follow, draw, hud, save, setView: (v) => (view = v), sync() { for (const b of race.buses) b.sync(track); }, fxBus(dt) { for (const b of race.buses) effects.bus(b, dt); } };
 
-(async () => { try { await Promise.race([Promise.all(['800 40px', 'italic 800 40px', '700 20px', '600 20px'].map((f) => document.fonts.load(f + ' "Barlow Condensed"'))), new Promise((r) => setTimeout(r, 2500))]); } catch { /* fallback font */ } buildComposer(); resize(); try { await toMenu(true); } catch (e) { $('loadMsg').textContent = 'The game could not start: ' + e.message; throw e; } last = performance.now(); requestAnimationFrame(frame); })();
+(async () => { try { await Promise.race([Promise.all(['800 40px', 'italic 800 40px', '700 20px', '600 20px'].map((f) => document.fonts.load(f + ' "Barlow Condensed"'))), new Promise((r) => setTimeout(r, 2500))]); } catch { /* fallback font */ } buildPipeline(); resize(); try { await toMenu(true); } catch (e) { $('loadMsg').textContent = 'The game could not start: ' + e.message; throw e; } last = performance.now(); requestAnimationFrame(frame); })();
